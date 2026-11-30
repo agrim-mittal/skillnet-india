@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { LocateFixed, Plus, Minus } from "lucide-react";
+import { LocateFixed, Plus, Minus, Loader2 } from "lucide-react";
 import { Tip } from "./ui";
 import { C } from "../theme";
 
@@ -41,11 +41,14 @@ export default function MapView({ geoStates, geoDistricts, stateColor, districtC
   const ref = useRef(null);
   const map = useRef(null);
   const [ready, setReady] = useState(false);
+  const [shown, setShown] = useState(false);   // the map fades in once it is drawn and in place: no blank box, no jump
+  const firstFit = useRef(true);
+  const userMoved = useRef(false);             // once the user drags or zooms, layout changes no longer re-fit the map
   const [tip, setTip] = useState(null);
   const [lost, setLost] = useState(false);
   const hoverId = useRef(null);
   const cb = useRef({});
-  cb.current = { onSelect, tooltip, pointTooltip };
+  cb.current = { onSelect, tooltip, pointTooltip, pointColor };
   const view = useRef({ selected, extrude });
   view.current = { selected, extrude };
 
@@ -62,7 +65,7 @@ export default function MapView({ geoStates, geoDistricts, stateColor, districtC
       container: ref.current,
       style: { version: 8, sources: {}, layers: [{ id: "bg", type: "background", paint: { "background-color": "rgba(0,0,0,0)" } }] },
       bounds: INDIA, fitBoundsOptions: { padding: PADS }, attributionControl: false,
-      maxBounds: LIMITS, minZoom: 2.6, maxZoom: 9.5, maxPitch: 60,
+      maxBounds: LIMITS, minZoom: 1.8, maxZoom: 9.5, maxPitch: 60, fadeDuration: 0,
       dragRotate: false, pitchWithRotate: false, touchPitch: false,   // no accidental spinning or tilting
     });
     m.touchZoomRotate.disableRotation();
@@ -107,8 +110,16 @@ export default function MapView({ geoStates, geoDistricts, stateColor, districtC
       const box = sel ? bbox(sel.geometry) : INDIA;
       setLost(targetShare(m, box) < (sel ? 0.03 : 0.12));
     });
-    // the map must redraw whenever its box changes size (sidebar, window, panels), otherwise it renders off-centre
-    const ro = new ResizeObserver(() => { m.resize(); });
+    // user-driven moves stop the automatic re-fitting below
+    const mark = (e) => { if (e.originalEvent) userMoved.current = true; };
+    m.on("dragstart", mark); m.on("zoomstart", mark); m.on("rotatestart", mark);
+    // the map must redraw whenever its box changes size (sidebar, window, panels), otherwise it renders off-centre;
+    // until the user moves it, keep India (or the chosen state) fitted to the new size, instantly
+    const ro = new ResizeObserver(() => {
+      if (!wrap.current?.clientWidth) return;
+      m.resize();
+      if (!userMoved.current && m.isStyleLoaded()) recentre(0);
+    });
     ro.observe(wrap.current);
     return () => { ro.disconnect(); m.remove(); };
   }, []);
@@ -143,35 +154,55 @@ export default function MapView({ geoStates, geoDistricts, stateColor, districtC
     m.setLayoutProperty("dt-fill", "visibility", visible && !extrude ? "visible" : "none");
     m.setLayoutProperty("dt-line", "visibility", visible && !extrude ? "visible" : "none");
     m.setLayoutProperty("dt-ext", "visibility", visible && extrude ? "visible" : "none");
-    m.setPaintProperty("st-fill", "fill-opacity", extrude ? 0.35 : ["case", ["boolean", ["feature-state", "hover"], false], 1, 0.92]);
   }, [ready, geoDistricts, districtColor, districtHeight, selected, showDistricts, extrude, mode]);
 
+  const hasPoints = !!(points && points.length);
   useEffect(() => {
     if (!ready) return;
+    const m = map.current;
+    m.setPaintProperty("st-fill", "fill-opacity", extrude ? 0.35 : hasPoints ? 0.5 : ["case", ["boolean", ["feature-state", "hover"], false], 1, 0.92]);
+    m.setPaintProperty("dt-fill", "fill-opacity", hasPoints ? 0.5 : 0.92);
+  }, [ready, extrude, hasPoints]);
+
+  const tilted = useRef(false);
+  useEffect(() => {
+    if (!ready || tilted.current === extrude) return;
+    tilted.current = extrude;
     map.current.easeTo({ pitch: extrude ? 50 : 0, bearing: extrude ? -12 : 0, duration: 900 });
   }, [ready, extrude]);
 
-  // selection + zoom
+  // selection + zoom: placed instantly when the map first appears, animated after that
   useEffect(() => {
     if (!ready) return;
-    map.current.setFilter("st-sel", ["==", ["get", "state"], selected || ""]);
+    const m = map.current;
+    m.setFilter("st-sel", ["==", ["get", "state"], selected || ""]);
+    if (firstFit.current) {
+      firstFit.current = false;
+      recentre(0);
+      // show the map once this first frame (states coloured, camera in place) has been drawn
+      m.once("idle", () => setShown(true));
+      setTimeout(() => setShown(true), 1500);   // never leave the map hidden, even if "idle" is slow on a busy device
+      m.triggerRepaint();
+      return;
+    }
+    userMoved.current = false;
     if (interactive) recentre(900);
   }, [ready, selected, geoStates, interactive]);
 
   // points
   useEffect(() => {
     if (!ready) return;
+    const pc = cb.current.pointColor;
     const feats = (points || []).map((p, i) => ({ type: "Feature", geometry: { type: "Point", coordinates: [p.lon, p.lat] },
-      properties: { i, _c: pointColor ? pointColor(p) : C.highlight, _r: p.r || 3, name: p.name, type: p.type, district: p.district, state: p.state, seats: p.seats, skills: (p.skills || []).join(", ") } }));
+      properties: { i, _c: pc ? pc(p) : C.highlight, _r: p.r || 3, name: p.name, type: p.type, district: p.district, state: p.state, seats: p.seats, skills: (p.skills || []).join(", ") } }));
     map.current.getSource("points").setData({ type: "FeatureCollection", features: feats });
-    if (!extrude) map.current.setPaintProperty("st-fill", "fill-opacity", feats.length ? 0.5 : ["case", ["boolean", ["feature-state", "hover"], false], 1, 0.92]);
-    map.current.setPaintProperty("dt-fill", "fill-opacity", feats.length ? 0.5 : 0.92);
-  }, [ready, points, pointColor, extrude, mode]);
+  }, [ready, points, mode]);   // pointColor is read from a ref: a new function each render must not re-upload thousands of points
 
   const btn = "w-9 h-9 grid place-items-center hover:bg-panel2 text-ink";
   return (
     <div ref={wrap} className={height === "100%" ? "absolute inset-0" : "relative w-full"} style={height === "100%" ? undefined : { height }}>
-      <div ref={ref} role="region" aria-label={label} style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }} />
+      <div ref={ref} role="region" aria-label={label} aria-busy={!shown} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", opacity: shown ? 1 : 0, transition: "opacity 220ms ease-out" }} />
+      {!shown && <div className="absolute inset-0 grid place-items-center pointer-events-none" aria-hidden="true"><div className="flex items-center gap-2 text-[13.5px] text-muted"><Loader2 size={18} className="animate-spin" />Loading map…</div></div>}
       {tip && <Tip x={tip.x} y={tip.y}>{tip.content}</Tip>}
 
       {/* map controls: zoom and recentre, always reachable by mouse, touch and keyboard */}
