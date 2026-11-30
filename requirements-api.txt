@@ -11,3 +11,4 @@ pydantic>=2.6
 PyJWT>=2.8
 anthropic>=0.40
 openai>=1.40
+dnspython>=2.6

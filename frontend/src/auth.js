@@ -5,6 +5,7 @@
 import { createContext, useContext } from "react";
 import { apiBase, detectBackend } from "./data";
 import { DEMO_PASSWORD, DEMO_USERS, ROLES, SELF_SERVICE } from "./roles";
+import { emailError, passwordError, signUpErrors } from "./validate";
 
 const KEY = "skillnet.session";
 const DEMO_DB = "skillnet.demoUsers";
@@ -46,7 +47,9 @@ async function sha(text) {
 
 export async function signIn(email, password) {
   const m = await authMode();
-  email = email.trim().toLowerCase();
+  email = (email || "").trim().toLowerCase();
+  const bad = emailError(email) || passwordError(password);
+  if (bad) throw new Error(bad);
   let session;
   if (m === "server") {
     const j = await post("/api/auth/login", { email, password });
@@ -64,9 +67,10 @@ export async function signIn(email, password) {
 
 export async function signUp(form) {
   const m = await authMode();
-  const email = form.email.trim().toLowerCase();
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error("Enter a valid email address.");
-  if (form.password.length < 8 || !/[A-Za-z]/.test(form.password) || !/\d/.test(form.password)) throw new Error("Password needs at least 8 characters with letters and numbers.");
+  const email = (form.email || "").trim().toLowerCase();
+  const errs = signUpErrors(form, { needsInvite: !SELF_SERVICE.includes(form.role) && m === "server", needsOrganisation: form.role !== "student" });
+  const first = Object.values(errs)[0];
+  if (first) throw new Error(first);
   let session;
   if (m === "server") {
     const j = await post("/api/auth/register", { ...form, email });
@@ -75,7 +79,7 @@ export async function signUp(form) {
     if (!SELF_SERVICE.includes(form.role)) throw new Error("Government accounts need an invite code from the administrator (server mode). Use the Government demo account instead.");
     const users = store.get(DEMO_DB) || [];
     if (users.find((u) => u.email === email) || DEMO_USERS.find((u) => u.email === email)) throw new Error("An account with this email already exists. Sign in instead.");
-    const u = { name: form.name.trim(), email, role: form.role, organisation: form.organisation, state: form.state, hash: await sha(form.password) };
+    const u = { name: form.name.trim(), email, organisation: (form.organisation || "").trim(), role: form.role, state: form.state, hash: await sha(form.password) };
     store.set(DEMO_DB, [...users, u]);
     session = { token: null, user: decorate(u), mode: m };
   }

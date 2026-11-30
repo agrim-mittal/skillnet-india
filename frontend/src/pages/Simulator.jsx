@@ -37,7 +37,8 @@ export default function Simulator() {
   }, [res, data, state, skill, trainees, cost, completion, placement]);
 
   const choose = (st, s, n) => { setState(st); setSkill(s); setTrainees(n); setCost(data.skillBy[s].cost); };
-  const maxTrainees = row ? Math.max(5000, Math.ceil((Math.max(row.openings - row.available, 0) / (completion * placement)) * 1.5 / 1000) * 1000) : 50000;
+  // the slider's range always includes the current number, so the handle and the figures never disagree
+  const maxTrainees = Math.max(row ? Math.max(5000, Math.ceil((Math.max(row.openings - row.available, 0) / (completion * placement)) * 1.5 / 1000) * 1000) : 50000, Math.ceil(trainees / 500) * 500);
 
   return (
     <div className="p-4 space-y-4">
@@ -55,7 +56,7 @@ export default function Simulator() {
         <Panel title="Your plan">
           <div className="grid grid-cols-2 gap-2 mb-4">
             <StateSelect value={state} onChange={(v) => v && setState(v)} allLabel={null} />
-            <SkillSelect value={skill} onChange={(v) => { if (v) { setSkill(v); setCost(data.skillBy[v].cost); } }} />
+            <SkillSelect value={skill} onChange={(v) => { if (v) { setSkill(v); setCost(data.skillBy[v].cost || 10000); } }} />
           </div>
           <Lever label="People to train" value={fmt.int(trainees)} min={500} max={maxTrainees} step={500} v={trainees} set={setTrainees} />
           <Lever label="Cost per trainee" value={fmt.inr(cost)} min={1000} max={Math.max(150000, cost * 2)} step={500} v={cost} set={setCost} />

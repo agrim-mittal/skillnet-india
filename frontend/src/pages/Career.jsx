@@ -11,7 +11,7 @@ const roleNeeds = (nco) => (nco[0] === "2" ? 3 : nco[0] === "3" || nco === "13" 
 export default function Career() {
   const data = useData();
   const roles = data.roles;
-  const [state, setState] = useState(data.selState || "Punjab");
+  const [state, setState] = useState(data.params.state || data.selState || "Punjab");
   const [edu, setEdu] = useState("iti");
   const [mine, setMine] = useState(["Electrician (Wiring)", "Communication (English)"]);
   const [roleKey, setRoleKey] = useState(data.params.role || null);

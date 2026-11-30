@@ -31,18 +31,38 @@ export default function Training() {
   }, [pts]);
 
   // coverage: how much of annual openings does training output cover, for skills that ITIs/polytechnics teach
+  // with a skill chosen: that skill's coverage, state by state (or just in the chosen state)
   const coverage = useMemo(() => {
+    if (skill) {
+      return data.gap.filter((r) => r.skill === skill && (!state || r.state === state) && r.openings > 0)
+        .map((r) => ({ label: r.state, value: Math.min(r.availTr / r.openings, 1.5), o: r.openings, t: r.availTr }))
+        .sort((a, b) => a.value - b.value).slice(0, 10);
+    }
     const rows = data.gap.filter((r) => (!state || r.state === state) && r.cluster !== "CS");
     const agg = {};
     rows.forEach((r) => { const o = (agg[r.skill] ||= { o: 0, t: 0 }); o.o += r.openings; o.t += r.availTr; });
     return Object.entries(agg).filter(([, o]) => o.t > 0 && o.o > 500).map(([s, o]) => ({ label: s, value: Math.min(o.t / o.o, 1.5), o: o.o, t: o.t }))
       .sort((a, b) => a.value - b.value).slice(0, 10);
-  }, [data, state]);
+  }, [data, state, skill]);
 
   // training deserts: districts with demand but few seats
-  const deserts = useMemo(() => data.districts.filter((d) => (!state || d.state === state) && d.postings12 >= 15)
-    .map((d) => ({ ...d, dpl: (d.postings12 / d.pop) * 1e5, spl: (d.seats / d.pop) * 1e5 }))
-    .map((d) => ({ ...d, score: d.dpl / (d.spl + 5) })).sort((a, b) => b.score - a.score).slice(0, 8), [data, state]);
+  // with a skill chosen: demand in that skill's sector, and only centres that teach the skill
+  const skCluster = skill ? data.skillBy[skill]?.cluster : null;
+  const teaching = useMemo(() => {
+    if (!skill || !centres) return null;
+    const m = {};
+    centres.forEach((c) => { if (c.skills.includes(skill)) { const k = c.state + "|" + c.district; const o = (m[k] ||= { n: 0, seats: 0 }); o.n++; o.seats += c.seats; } });
+    return m;
+  }, [centres, skill]);
+  const deserts = useMemo(() => data.districts.filter((d) => !state || d.state === state)
+    .map((d) => {
+      const t = teaching?.[d.state + "|" + d.name];
+      const jobs = skCluster ? d.byCluster?.[skCluster] || 0 : d.postings12;
+      const centresN = teaching ? t?.n || 0 : d.centres, seats = teaching ? t?.seats || 0 : d.seats;
+      return { ...d, jobs, centresN, dpl: (jobs / d.pop) * 1e5, spl: (seats / d.pop) * 1e5 };
+    })
+    .filter((d) => d.jobs >= (skCluster ? 5 : 15))
+    .map((d) => ({ ...d, score: d.dpl / (d.spl + 5) })).sort((a, b) => b.score - a.score).slice(0, 8), [data, state, skCluster, teaching]);
 
   return (
     <div className="p-4 space-y-4">
@@ -68,25 +88,26 @@ export default function Training() {
             <Kpi icon={School} label="Seats" value={fmt.compact(kpi.seats)} sub={`${Math.round(kpi.util * 100)}% filled`} />
             <div className="col-span-2"><Kpi icon={GraduationCap} label="People who finish training each year" value={fmt.compact(kpi.out)} /></div>
           </div>
-          <Panel eyebrow={state || "All India"} title="Skills with too little training"
-            info={<>For each skill: how many of the year's jobs local ITIs and polytechnics can fill. 20% means trainees cover only 1 in 5 jobs. Red bars are under 10%.</>}>
+          <Panel eyebrow={state || "All India"} title={skill ? `Training for ${skill}${state ? "" : ", by state"}` : "Skills with too little training"}
+            info={<>{skill ? `How many of the year's ${skill} jobs local ITIs and polytechnics can fill.` : "For each skill: how many of the year's jobs local ITIs and polytechnics can fill."} 20% means trainees cover only 1 in 5 jobs. Red bars are under 10%.</>}>
+            {coverage.length === 0 && <div className="text-[13.5px] text-muted">No jobs recorded for this choice.</div>}
             <BarList rows={coverage} max={1} valueFmt={(v) => `${Math.round(v * 100)}%`} colorFn={(r) => (r.value < 0.1 ? STATUS.critical : r.value < 0.3 ? STATUS.serious : SERIES[2])} />
           </Panel>
         </div>
       </div>
-      <Panel title={<span className="flex items-center gap-1.5"><AlertTriangle size={16} className="text-warn" />Places that need more training centres</span>}
+      <Panel eyebrow={[state, skill].filter(Boolean).join(" · ") || "All India"} title={<span className="flex items-center gap-1.5"><AlertTriangle size={16} className="text-warn" />Places that need more training centres{skill ? ` for ${skill}` : ""}</span>}
         info={<>Districts with many job posts but few training seats for the number of people who live there. Click a row for details.</>}>
         {pickD && (() => { const d = deserts.find((x) => x.code === pickD); return d && (
           <InfoBox onClose={() => setPickD(null)}>
-            <b className="text-ink">{d.name}, {d.state}</b> had <b className="num">{fmt.int(d.postings12)}</b> job posts last year but has only <b className="num">{d.centres}</b> training centres
+            <b className="text-ink">{d.name}, {d.state}</b> had <b className="num">{fmt.int(d.jobs)}</b> {skCluster ? `${data.clusters[skCluster]} ` : ""}job posts last year but has only <b className="num">{d.centresN}</b> training centres{skill ? ` teaching ${skill}` : ""}
             (<b className="num">{d.spl.toFixed(0)}</b> seats per lakh people). Most jobs are in {Object.entries(d.byCluster || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c]) => data.clusters[c]).join(", ")}.
           </InfoBox>); })()}
         <table className="data">
-          <thead><tr><th>District</th><th>State</th><th className="!text-right">Job posts (1 yr)</th><th className="!text-right">Training centres</th><th className="!text-right">Seats per lakh people</th></tr></thead>
+          <thead><tr><th>District</th><th>State</th><th className="!text-right">{skCluster ? `${data.clusters[skCluster]} job posts (1 yr)` : "Job posts (1 yr)"}</th><th className="!text-right">{skill ? "Centres teaching it" : "Training centres"}</th><th className="!text-right">Seats per lakh people</th></tr></thead>
           <tbody>{deserts.map((d) => (
             <tr key={d.code} onClick={() => setPickD(d.code)} className={`cursor-pointer ${pickD === d.code ? "bg-panel2" : ""}`}>
-              <td className="font-medium"><button className="text-left hover:text-cyan" onClick={() => setPickD(d.code)}>{d.name}</button></td><td className="text-ink2">{d.state}</td><td className="num text-right">{fmt.int(d.postings12)}</td>
-              <td className="num text-right">{d.centres}</td><td className="num text-right text-short font-semibold">{d.spl.toFixed(0)}</td></tr>
+              <td className="font-medium"><button className="text-left hover:text-cyan" onClick={() => setPickD(d.code)}>{d.name}</button></td><td className="text-ink2">{d.state}</td><td className="num text-right">{fmt.int(d.jobs)}</td>
+              <td className="num text-right">{d.centresN}</td><td className="num text-right text-short font-semibold">{d.spl.toFixed(0)}</td></tr>
           ))}</tbody>
         </table>
       </Panel>

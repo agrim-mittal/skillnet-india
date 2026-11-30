@@ -132,7 +132,7 @@ export function Switch({ checked, onChange, label }) {
   const id = useId();
   return (
     <div className="flex items-center justify-between gap-2">
-      <span id={id} className="text-ink2">{label}</span>
+      <span id={id} className="text-ink2 cursor-pointer select-none" onClick={() => onChange(!checked)}>{label}</span>
       <button role="switch" aria-checked={checked} aria-labelledby={id} onClick={() => onChange(!checked)}
         className={`w-10 h-6 rounded-full relative transition shrink-0 border ${checked ? "bg-accent border-accent" : "bg-panel2 border-line"}`}>
         <span className={`absolute top-[3px] w-4 h-4 rounded-full transition-all ${checked ? "left-[20px] bg-onaccent" : "left-[3px] bg-muted"}`} />

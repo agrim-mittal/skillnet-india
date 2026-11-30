@@ -10,7 +10,11 @@ export default function Demand() {
   const f = data.forecasts;
   const [mode, setMode] = useState("skill");
   const [skill, setSkill] = useState(data.params.skill || "Generative AI");
-  const [state, setState] = useState(data.params.state || "Punjab");
+  // start on the state the user was looking at, if it has a forecast; the dropdown only lists states that do
+  const [state, setState] = useState(() => {
+    const want = data.params.state || data.selState;
+    return want && Object.keys(f.series).some((k) => k.startsWith(`sc::${want}::`)) ? want : "Punjab";
+  });
   const [cluster, setCluster] = useState("AG");
 
   const stateClusters = useMemo(() => Object.keys(f.series).filter((k) => k.startsWith(`sc::${state}::`)).map((k) => k.split("::")[2]), [f, state]);

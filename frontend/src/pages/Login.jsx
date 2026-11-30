@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Eye, EyeOff, ShieldCheck, Info, ArrowRight, Loader2, Sun, Moon } from "lucide-react";
 import { ROLES, DEMO_USERS, DEMO_PASSWORD, SELF_SERVICE } from "../roles";
 import { signIn, signUp, authMode } from "../auth";
 import { fmt, C } from "../theme";
 import { Chakra } from "../components/Chakra";
+import { emailError, passwordError, signUpErrors } from "../validate";
 
 // Glowing India outline drawn from the state boundaries (equirectangular projection, cos-latitude corrected)
 function IndiaGlow({ geo }) {
@@ -39,8 +40,31 @@ export default function Login({ meta, geo, onSession, mode: themeMode, onToggleM
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [fe, setFe] = useState({});   // field -> error message, shown under that field
   const [form, setForm] = useState({ name: "", email: "", password: "", role: "student", organisation: "", state: "", invite_code: "" });
   useEffect(() => { authMode().then(setMode); }, []);
+
+  // show the problems, move focus to the first one, and don't send the form
+  const block = (errs, order) => {
+    setFe(errs); setErr("");
+    const first = order.find((k) => errs[k]);
+    if (first) setTimeout(() => document.querySelector(`[data-field="${first}"]`)?.focus(), 0);
+  };
+  const submitSignIn = () => {
+    const e = {};
+    const em = emailError(email); if (em) e.email = em;
+    const pw = passwordError(password); if (pw) e.password = pw;
+    if (Object.keys(e).length) return block(e, ["email", "password"]);
+    setFe({}); run(() => signIn(email, password));
+  };
+  const submitSignUp = () => {
+    const e = signUpErrors(form, { needsInvite: !SELF_SERVICE.includes(form.role), needsOrganisation: form.role !== "student" });
+    if (Object.keys(e).length) return block(e, ["name", "organisation", "state", "email", "password", "invite_code"]);
+    setFe({}); run(() => signUp(form));
+  };
+  // editing a field clears its message
+  const setF = (k, v) => { setForm({ ...form, [k]: v }); if (fe[k]) setFe({ ...fe, [k]: "" }); };
+  const nErr = Object.values(fe).filter(Boolean).length;
 
   const run = async (fn) => {
     setErr(""); setBusy(true);
@@ -78,28 +102,28 @@ export default function Login({ meta, geo, onSession, mode: themeMode, onToggleM
           <div className="panel p-6">
             <div role="tablist" className="flex rounded-lg bg-field border border-line p-0.5 mb-5">
               {[["signin", "Sign in"], ["signup", "Create account"]].map(([k, l]) => (
-                <button key={k} role="tab" aria-selected={tab === k} onClick={() => { setTab(k); setErr(""); }} className={`flex-1 py-2 rounded-md text-[14.5px] ${tab === k ? "bg-accent text-onaccent font-semibold" : "text-ink2"}`}>{l}</button>
+                <button key={k} role="tab" aria-selected={tab === k} onClick={() => { setTab(k); setErr(""); setFe({}); }} className={`flex-1 py-2 rounded-md text-[14.5px] ${tab === k ? "bg-accent text-onaccent font-semibold" : "text-ink2"}`}>{l}</button>
               ))}
             </div>
 
             {tab === "signin" ? (
-              <form onSubmit={(e) => { e.preventDefault(); run(() => signIn(email, password)); }} className="space-y-3">
-                <Field label="Email"><input type="text" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" placeholder="you@example.com" className="w-full" /></Field>
-                <Field label="Password">
+              <form noValidate onSubmit={(e) => { e.preventDefault(); submitSignIn(); }} className="space-y-3">
+                <Field label="Email" error={fe.email}>{(a) => <input {...a} data-field="email" type="email" inputMode="email" value={email} onChange={(e) => { setEmail(e.target.value); if (fe.email) setFe({ ...fe, email: "" }); }} autoComplete="username" placeholder="name@gmail.com" className="w-full" />}</Field>
+                <Field label="Password" error={fe.password}>{(a) => (
                   <div className="relative">
-                    <input type={show ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" className="w-full pr-9" />
+                    <input {...a} data-field="password" type={show ? "text" : "password"} value={password} onChange={(e) => { setPassword(e.target.value); if (fe.password) setFe({ ...fe, password: "" }); }} autoComplete="current-password" className="w-full pr-9" />
                     <button type="button" onClick={() => setShow(!show)} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted" aria-label="Show password">{show ? <EyeOff size={15} /> : <Eye size={15} />}</button>
-                  </div>
+                  </div>)}
                 </Field>
                 <Submit busy={busy} label="Sign in" />
               </form>
             ) : (
-              <form onSubmit={(e) => { e.preventDefault(); run(() => signUp(form)); }} className="space-y-3">
+              <form noValidate onSubmit={(e) => { e.preventDefault(); submitSignUp(); }} className="space-y-3">
                 <div className="grid grid-cols-2 gap-2">
                   {Object.entries(ROLES).map(([k, r]) => {
                     const Icon = r.icon;
                     return (
-                      <button type="button" key={k} onClick={() => setForm({ ...form, role: k })}
+                      <button type="button" key={k} onClick={() => { setForm({ ...form, role: k }); setFe({}); }}
                         aria-pressed={form.role === k} className={`text-left rounded-xl border p-2.5 transition ${form.role === k ? "border-accent bg-accent/10 ring-1 ring-accent" : "border-line hover:border-accent"}`}>
                         <Icon size={16} className="text-cyan mb-1" /><div className="text-[13.5px] font-semibold leading-tight">{r.label}</div>
                         <div className="text-[12px] text-muted leading-snug mt-0.5">{r.sub}</div>
@@ -108,22 +132,23 @@ export default function Login({ meta, geo, onSession, mode: themeMode, onToggleM
                   })}
                 </div>
                 <div className="text-[12.5px] text-ink2 bg-panel2 border border-line rounded-lg px-3 py-2">{ROLES[form.role].can}</div>
-                <Field label="Full name"><input type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="w-full" /></Field>
-                <div className="grid grid-cols-2 gap-2">
-                  <Field label={form.role === "student" ? "College / school (optional)" : "Organisation"}><input type="text" value={form.organisation} onChange={(e) => setForm({ ...form, organisation: e.target.value })} className="w-full" /></Field>
-                  <Field label="State">
-                    <select value={form.state} onChange={(e) => setForm({ ...form, state: e.target.value })} className="w-full"><option value="">Select</option>{states.map((s) => <option key={s}>{s}</option>)}</select>
+                <Field label="Full name" error={fe.name}>{(a) => <input {...a} data-field="name" type="text" value={form.name} onChange={(e) => setF("name", e.target.value)} autoComplete="name" className="w-full" />}</Field>
+                <div className="grid grid-cols-2 gap-2 items-start">
+                  <Field label={form.role === "student" ? "College / school (optional)" : "Organisation"} error={fe.organisation}>{(a) => <input {...a} data-field="organisation" type="text" value={form.organisation} onChange={(e) => setF("organisation", e.target.value)} autoComplete="organization" className="w-full" />}</Field>
+                  <Field label="State" error={fe.state}>{(a) => (
+                    <select {...a} data-field="state" value={form.state} onChange={(e) => setF("state", e.target.value)} className="w-full"><option value="">Select</option>{states.map((s) => <option key={s}>{s}</option>)}</select>)}
                   </Field>
                 </div>
-                <Field label="Email"><input type="text" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} autoComplete="username" className="w-full" /></Field>
-                <Field label="Password (8+ characters, letters and numbers)"><input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="new-password" className="w-full" /></Field>
+                <Field label="Email" error={fe.email} hint="Use an email address you can open. Temporary inboxes aren't accepted.">{(a) => <input {...a} data-field="email" type="email" inputMode="email" value={form.email} onChange={(e) => setF("email", e.target.value)} autoComplete="email" placeholder="name@gmail.com" className="w-full" />}</Field>
+                <Field label="Password (8+ characters, letters and numbers)" error={fe.password}>{(a) => <input {...a} data-field="password" type="password" value={form.password} onChange={(e) => setF("password", e.target.value)} autoComplete="new-password" className="w-full" />}</Field>
                 {!SELF_SERVICE.includes(form.role) && (
-                  <Field label="Government invite code"><input type="text" value={form.invite_code} onChange={(e) => setForm({ ...form, invite_code: e.target.value })} placeholder="Given by the administrator" className="w-full" /></Field>
+                  <Field label="Government invite code" error={fe.invite_code}>{(a) => <input {...a} data-field="invite_code" type="text" value={form.invite_code} onChange={(e) => setF("invite_code", e.target.value)} placeholder="Given by the administrator" className="w-full" />}</Field>
                 )}
                 <Submit busy={busy} label="Create account" />
               </form>
             )}
 
+            {nErr > 0 && <div role="alert" className="mt-3 text-[13.5px] rounded-lg border border-crit/50 bg-crit/10 text-crit px-3 py-2">{nErr === 1 ? "Please fix the highlighted field." : `Please fix the ${nErr} highlighted fields.`}</div>}
             {err && <div role="alert" className="mt-3 text-[13.5px] rounded-lg border border-crit/50 bg-crit/10 text-crit px-3 py-2">{err}</div>}
 
             <div className="mt-5">
@@ -154,7 +179,20 @@ export default function Login({ meta, geo, onSession, mode: themeMode, onToggleM
   );
 }
 
-const Field = ({ label, children }) => <label className="block"><span className="text-[13px] text-muted">{label}</span><div className="mt-1">{children}</div></label>;
+// A labelled form field. children(a) receives the props that tie the control to its label and error message.
+function Field({ label, error, hint, children }) {
+  const id = useId();
+  const a = { id, "aria-invalid": error ? true : undefined, "aria-describedby": error ? id + "-err" : hint ? id + "-hint" : undefined,
+    style: error ? { borderColor: "var(--c-crit)", boxShadow: "0 0 0 1px var(--c-crit)" } : undefined };
+  return (
+    <div>
+      <label htmlFor={id} className="text-[13px] text-muted">{label}</label>
+      <div className="mt-1">{children(a)}</div>
+      {error ? <div id={id + "-err"} className="mt-1 text-[12.5px] text-crit flex gap-1 items-start"><span aria-hidden="true">⚠</span>{error}</div>
+        : hint ? <div id={id + "-hint"} className="mt-1 text-[12px] text-muted">{hint}</div> : null}
+    </div>
+  );
+}
 const Submit = ({ busy, label }) => (
   <button disabled={busy} className="w-full rounded-lg bg-accent text-onaccent py-2.5 text-[14px] font-semibold flex items-center justify-center gap-2 hover:brightness-110 disabled:opacity-60">
     {busy ? <Loader2 size={16} className="animate-spin" /> : <ArrowRight size={16} />}{label}

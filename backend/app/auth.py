@@ -99,9 +99,9 @@ def make_token(u):
 
 # ------------------------------------------------------------------ requests
 class RegisterIn(BaseModel):
-    name: str = Field(min_length=2, max_length=80)
-    email: str = Field(min_length=5, max_length=120)
-    password: str = Field(min_length=8, max_length=128)
+    name: str = Field(max_length=80)
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=128)
     role: str
     organisation: str | None = Field(default=None, max_length=120)
     state: str | None = Field(default=None, max_length=60)
@@ -113,20 +113,123 @@ class LoginIn(BaseModel):
     password: str
 
 
-EMAIL_RX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# ------------------------------------------------------------------ email checks
+# Format: letters/digits/usual symbols before the @, real domain labels after it, a letters-only TLD.
+_LOCAL_RX = re.compile(r"^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*$")
+_LABEL_RX = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+_TLD_RX = re.compile(r"^[a-z]{2,24}$")
+# placeholder and throwaway inbox domains (mirrors frontend/src/validate.js)
+BLOCKED_DOMAINS = {
+    "example.com", "example.org", "example.net", "example.in", "test.com", "test.in", "test.org", "domain.com", "sample.com",
+    "mailinator.com", "guerrillamail.com", "guerrillamail.info", "sharklasers.com", "grr.la", "10minutemail.com", "10minutemail.net",
+    "tempmail.com", "temp-mail.org", "tempmail.net", "tempmailo.com", "tempail.com", "yopmail.com", "yopmail.net", "trashmail.com",
+    "getnada.com", "nada.email", "dispostable.com", "throwawaymail.com", "maildrop.cc", "fakeinbox.com", "mailnesia.com", "mintemail.com",
+    "emailondeck.com", "burnermail.io", "mohmal.com", "mailcatch.com", "spamgourmet.com", "moakt.com", "emailfake.com", "fakemail.net",
+}
+RESERVED_TLDS = {"test", "example", "invalid", "localhost", "local"}
+TYPOS = {"gmial.com": "gmail.com", "gmai.com": "gmail.com", "gamil.com": "gmail.com", "gmail.co": "gmail.com", "gmail.con": "gmail.com",
+         "gmail.cm": "gmail.com", "gmal.com": "gmail.com", "gmaill.com": "gmail.com", "gnail.com": "gmail.com", "gmail.in": "gmail.com",
+         "yaho.com": "yahoo.com", "yahooo.com": "yahoo.com", "yahoo.con": "yahoo.com", "yahoo.co": "yahoo.com", "yhoo.com": "yahoo.com",
+         "hotmial.com": "hotmail.com", "hotmai.com": "hotmail.com", "hotmail.con": "hotmail.com", "homail.com": "hotmail.com",
+         "outlok.com": "outlook.com", "outlook.con": "outlook.com", "outllook.com": "outlook.com",
+         "redifmail.com": "rediffmail.com", "rediffmail.con": "rediffmail.com", "icloud.con": "icloud.com", "iclod.com": "icloud.com"}
+
+
+def email_format_error(email):
+    """'' if the address is well formed, else a message."""
+    if not email:
+        return "Enter your email address."
+    if any(c.isspace() for c in email):
+        return "Email addresses can't contain spaces."
+    parts = email.split("@")
+    if len(parts) != 2 or not all(parts):
+        return "Enter an email address like name@gmail.com."
+    local, domain = parts
+    if len(local) > 64 or len(email) > 254 or not _LOCAL_RX.match(local):
+        return "The part before the @ isn't valid. Use letters, numbers, dots, - or _."
+    labels = domain.split(".")
+    if len(labels) < 2 or not all(_LABEL_RX.match(l) for l in labels) or not _TLD_RX.match(labels[-1]):
+        return "The part after the @ isn't a real domain, e.g. gmail.com or thapar.edu."
+    return ""
+
+
+_dns_ok = {"t": 0.0, "ok": None}
+
+
+def _dns_working():
+    """Sanity check, cached for 10 minutes: if even gmail.com shows no mail server, DNS here is broken, not the user's domain."""
+    import dns.resolver
+    if time.time() - _dns_ok["t"] < 600 and _dns_ok["ok"] is not None:
+        return _dns_ok["ok"]
+    try:
+        ok = bool(dns.resolver.resolve("gmail.com", "MX", lifetime=4))
+    except Exception:
+        ok = False
+    _dns_ok.update(t=time.time(), ok=ok)
+    return ok
+
+
+def domain_accepts_mail(domain):
+    """True if DNS lists a mail server (MX) for the domain; False if the domain doesn't exist or takes no mail.
+    None if DNS couldn't be reached (we then let the sign-up through rather than block everyone during an outage).
+    Turn off with EMAIL_DOMAIN_CHECK=0 (e.g. offline tests)."""
+    if os.getenv("EMAIL_DOMAIN_CHECK", "1") == "0":
+        return True
+    try:
+        import dns.resolver, dns.exception
+    except ImportError:
+        return None
+    try:
+        answers = dns.resolver.resolve(domain, "MX", lifetime=4)
+        # a "null MX" (priority 0, host ".") means the domain explicitly accepts no mail
+        if any(str(r.exchange).rstrip(".") for r in answers):
+            return True
+        return False if _dns_working() else None
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return False if _dns_working() else None
+    except (dns.resolver.NoNameservers, dns.exception.Timeout, dns.resolver.LifetimeTimeout):
+        return None
+    except Exception:
+        return None
+
+
+def signup_email_error(email):
+    """Full check for new accounts: format, placeholder/throwaway domains, common typos, and a real mail server."""
+    msg = email_format_error(email)
+    if msg:
+        return msg
+    local, domain = email.split("@")
+    if domain.rsplit(".", 1)[-1] in RESERVED_TLDS:
+        return "That's a test domain, not a real email provider. Use your own email address."
+    if domain in BLOCKED_DOMAINS:
+        return "Temporary or placeholder email addresses can't be used. Use an email address you check."
+    if domain in TYPOS:
+        return f"Did you mean {local}@{TYPOS[domain]}? Check the spelling of your email."
+    if domain_accepts_mail(domain) is False:
+        return f"{domain} can't receive email. Check the spelling, or use another email address."
+    return ""
 
 
 def register(p: RegisterIn):
     email = p.email.strip().lower()
-    if not EMAIL_RX.match(email):
-        raise HTTPException(400, "Enter a valid email address.")
+    if len(p.name.strip()) < 2 or not re.search(r"[A-Za-z\u0900-\u0DFF]", p.name):
+        raise HTTPException(400, "Enter your full name.")
+    if p.role != "student" and p.role in ROLES and not (p.organisation or "").strip():
+        raise HTTPException(400, "Enter your organisation.")
+    if not (p.state or "").strip():
+        raise HTTPException(400, "Select your state.")
+    msg = signup_email_error(email)
+    if msg:
+        raise HTTPException(400, msg)
     if p.role not in ROLES:
         raise HTTPException(400, f"Role must be one of: {', '.join(ROLES)}.")
     if p.role not in SELF_SERVICE_ROLES:
         code = os.getenv("GOV_INVITE_CODE")
         if not code or not p.invite_code or not hmac.compare_digest(p.invite_code, code):
             raise HTTPException(403, "Government accounts need a valid invite code from the administrator.")
-    if not (re.search(r"[A-Za-z]", p.password) and re.search(r"\d", p.password)):
+    if not p.password:
+        raise HTTPException(400, "Choose a password.")
+    if len(p.password) < 8 or not (re.search(r"[A-Za-z]", p.password) and re.search(r"\d", p.password)):
         raise HTTPException(400, "Password needs at least 8 characters with letters and numbers.")
     with _lock, _db() as con:
         if con.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
@@ -139,6 +242,11 @@ def register(p: RegisterIn):
 
 def login(p: LoginIn):
     email = p.email.strip().lower()
+    if not email or not p.password:
+        raise HTTPException(400, "Enter your email address and password.")
+    msg = email_format_error(email)
+    if msg:
+        raise HTTPException(400, msg)
     now = time.time()
     with _lock:
         recent = [t for t in _failures.get(email, []) if now - t < 900]

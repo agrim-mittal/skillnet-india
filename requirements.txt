@@ -17,3 +17,4 @@ PyJWT>=2.8
 anthropic>=0.40      # LLM assistant (Anthropic)
 openai>=1.40         # LLM assistant (any OpenAI-compatible endpoint)
 psycopg[binary]>=3.1 # PostGIS mode
+dnspython>=2.6

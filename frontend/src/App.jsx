@@ -69,7 +69,8 @@ export default function App() {
 
   useEffect(() => { loadAll().then(setData).catch((e) => setErr(String(e))); }, []);
   useEffect(() => { restore().then(setSession).catch(() => setSession(null)); }, []);
-  useEffect(() => { if (route.params.state) setSelState(route.params.state); }, [route.params.state]);
+  // every navigation that names a state selects it, even the same state twice in a row (e.g. after "Back to India")
+  useEffect(() => { if (route.params.state) setSelState(route.params.state); }, [route.params.state, route.n]);
   useEffect(() => { document.title = `${TITLES[route.page]} · SkillNet India`; }, [route.page]);
   const user = session?.user;
   // authorisation in the UI: a page the role can't open sends the user to their home page

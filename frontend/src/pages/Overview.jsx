@@ -86,11 +86,13 @@ export default function Overview() {
   }, [sm, distBy, effCluster]);
 
   const tc = typeColor();
-  const points = useMemo(() => (showCentres && centres ? centres.filter((c) => (!selState || c.state === selState) && (!skill || c.skills.includes(skill))).map((c) => ({ ...c, r: c.type === "Polytechnic" ? 3.5 : 2.6 })) : null), [showCentres, centres, selState, skill]);
+  const points = useMemo(() => (showCentres && centres ? centres.filter((c) => (!selState || c.state === selState) && (skill ? c.skills.includes(skill) : !cluster || c.skills.some((k) => data.skillBy[k]?.cluster === cluster))).map((c) => ({ ...c, r: c.type === "Polytechnic" ? 3.5 : 2.6 })) : null), [showCentres, centres, selState, skill, cluster, data.skillBy]);
+  // headline numbers: the selected state, or all of India, for the chosen skill / sector
   const nat = useMemo(() => {
-    const o = Object.values(sm).reduce((a, b) => ({ openings: a.openings + b.openings, available: a.available + b.available }), { openings: 0, available: 0 });
-    return { ...o, sgi: (100 * (o.openings - o.available)) / (o.openings + o.available) };
-  }, [sm]);
+    const pool = selState ? (sm[selState] ? [sm[selState]] : []) : Object.values(sm);
+    const o = pool.reduce((a, b) => ({ openings: a.openings + b.openings, available: a.available + b.available }), { openings: 0, available: 0 });
+    return { ...o, sgi: o.openings + o.available ? (100 * (o.openings - o.available)) / (o.openings + o.available) : 0 };
+  }, [sm, selState]);
   const filterLabel = skill || (cluster ? data.clusters[cluster] : "All skills");
   const L = LAYERS.find((l) => l[0] === layer);
 
@@ -134,14 +136,14 @@ export default function Overview() {
           </div>
         </div>
         <div className="grid grid-cols-3 gap-3">
-          <Kpi icon={Briefcase} label="Jobs a year" value={fmt.compact(nat.openings)} sub={filterLabel} />
+          <Kpi icon={Briefcase} label={`Jobs a year${selState ? ` in ${selState}` : ""}`} value={fmt.compact(nat.openings)} sub={filterLabel} />
           <Kpi icon={Users} label="Trained people a year" value={fmt.compact(nat.available)} sub="job seekers + new trainees" />
-          <Kpi icon={Gauge} label="India gap score" value={fmt.sgi(nat.sgi)} tone={nat.sgi > 0 ? "bad" : "good"} sub={gapWord(nat.sgi)} />
+          <Kpi icon={Gauge} label={`${selState || "India"} gap score`} value={fmt.sgi(nat.sgi)} tone={nat.sgi > 0 ? "bad" : "good"} sub={gapWord(nat.sgi)} />
         </div>
       </div>
 
       <div className="flex flex-col gap-4 min-h-0 overflow-auto pr-0.5">
-        {selState ? <StatePanel st={selState} go={go} /> : <NationalPanel go={go} setSelState={setSelState} />}
+        {selState ? <StatePanel st={selState} go={go} skill={skill} cluster={cluster} filtered={sm[selState]} filterLabel={filterLabel} /> : <NationalPanel go={go} setSelState={setSelState} skill={skill} cluster={cluster} />}
         <div className="panel px-4 py-3 space-y-2.5 text-[14px]">
           <div className="eyebrow">Map options</div>
           <Switch checked={showCentres} onChange={setShowCentres} label="Show training centres" />
@@ -153,29 +155,34 @@ export default function Overview() {
   );
 }
 
-function NationalPanel({ go, setSelState }) {
+function NationalPanel({ go, setSelState, skill, cluster }) {
   const data = useData();
   const rows = useMemo(() => {
     const agg = {};
     data.gap.forEach((r) => {
-      if (r.cluster === "CS") return;
+      if (r.cluster === "CS" || (cluster && r.cluster !== cluster)) return;
       const o = (agg[r.skill] ||= { o: 0, a: 0 });
       o.o += r.openings; o.a += r.available;
     });
     return Object.entries(agg).map(([s, o]) => ({ label: s, value: o.o - o.a, sgi: (100 * (o.o - o.a)) / (o.o + o.a) }));
-  }, [data.gap]);
-  const short = [...rows].sort((a, b) => b.value - a.value).slice(0, 5);
-  const surplus = [...rows].sort((a, b) => a.value - b.value).slice(0, 4);
+  }, [data.gap, cluster]);
+  // with one skill chosen: the states most short of it
+  const skillStates = useMemo(() => skill ? data.gap.filter((r) => r.skill === skill && r.conf > 0).map((r) => ({ label: r.state, value: r.shortage, sgi: r.sgi }))
+    .sort((a, b) => b.value - a.value) : null, [data.gap, skill]);
+  const short = skillStates ? skillStates.filter((r) => r.value > 0).slice(0, 5) : [...rows].sort((a, b) => b.value - a.value).filter((r) => r.value > 0).slice(0, 5);
+  const surplus = skillStates ? [...skillStates].reverse().filter((r) => r.value < 0).slice(0, 4) : [...rows].sort((a, b) => a.value - b.value).filter((r) => r.value < 0).slice(0, 4);
   const worstStates = [...data.states].filter((s) => s.postings12 > 300).sort((a, b) => b.sgi_next12 - a.sgi_next12).slice(0, 5);
+  const title = skill ? `States most short of ${skill}` : cluster ? `Most needed ${data.clusters[cluster]} skills in India` : "Most needed skills in India";
   return (
     <div className="panel p-4 space-y-3">
       <PickHint icon={MousePointerClick}>Tap a state on the map to see its details</PickHint>
       <div>
-        <div className="text-[14px] font-semibold mb-1.5">Most needed skills in India</div>
-        <BarList rows={short} colorFn={(r) => sgiColor(r.sgi)} onClick={data.can("gap") ? (r) => go("gap", { skill: r.label }) : undefined} />
+        <div className="text-[14px] font-semibold mb-1.5">{title}</div>
+        {short.length ? <BarList rows={short} colorFn={(r) => sgiColor(r.sgi)} onClick={skill ? (r) => setSelState(r.label) : data.can("gap") ? (r) => go("gap", { skill: r.label }) : undefined} />
+          : <div className="text-[13px] text-muted">No shortages for this choice.</div>}
       </div>
       <Collapse title="More: extra workers and states to watch">
-        <div className="text-[13.5px] font-semibold mb-1">More workers than jobs</div>
+        <div className="text-[13.5px] font-semibold mb-1">{skill ? "States with more workers than jobs" : "More workers than jobs"}</div>
         <BarList rows={surplus.map((r) => ({ ...r, value: -r.value }))} colorFn={(r) => sgiColor(r.sgi)} />
         <div className="text-[13.5px] font-semibold mt-3 mb-1 flex items-center gap-1.5"><Sparkles size={13} className="text-cyan" />Shortages getting worse</div>
         {worstStates.map((s) => (
@@ -188,34 +195,41 @@ function NationalPanel({ go, setSelState }) {
   );
 }
 
-function StatePanel({ st, go }) {
+function StatePanel({ st, go, skill, cluster, filtered, filterLabel }) {
   const data = useData();
   const s = data.stateBy[st];
+  // this state's skills, limited to the chosen sector (or the one chosen skill)
+  const mine = useMemo(() => Object.values(data.gapBy[st] || {}).filter((r) => r.cluster !== "CS" && (skill ? r.skill === skill : !cluster || r.cluster === cluster)), [data.gapBy, st, skill, cluster]);
   if (!s) return <div className="panel p-4 text-muted">No data for {st}.</div>;
-  const short = s.top_shortages.slice(0, 5).map((r) => ({ label: r.skill, value: r.shortage, sgi: r.sgi }));
+  const isFiltered = !!(skill || cluster);
+  const short = (isFiltered ? mine.filter((r) => r.shortage > 0).sort((a, b) => b.shortage - a.shortage).slice(0, 5) : s.top_shortages.slice(0, 5))
+    .map((r) => ({ label: r.skill, value: r.shortage, sgi: r.sgi }));
+  const surpluses = isFiltered ? mine.filter((r) => r.shortage < 0).sort((a, b) => a.shortage - b.shortage).slice(0, 8) : s.top_surpluses;
+  const g = isFiltered && filtered ? { sgi: filtered.sgi, sgi2: filtered.sgi2, growth: filtered.growth } : { sgi: s.sgi, sgi2: s.sgi_next12, growth: s.growth };
   return (
     <div className="panel p-4 space-y-3.5" aria-live="polite">
       <div>
         <div className="text-[19px] font-semibold">{st}</div>
-        <div className={`text-[14px] font-medium ${s.sgi > 5 ? "text-short" : s.sgi < -5 ? "text-surplus" : "text-ink2"}`}>{gapWord(s.sgi)}</div>
+        <div className={`text-[14px] font-medium ${g.sgi > 5 ? "text-short" : g.sgi < -5 ? "text-surplus" : "text-ink2"}`}>{gapWord(g.sgi)}{isFiltered && <span className="text-muted font-normal"> · {filterLabel}</span>}</div>
         {s.postings12 < 300 && <div className="text-[12px] text-warn">Few job posts here, so treat as a rough guide</div>}
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <Mini label="Gap score now" v={<SgiChip v={s.sgi} />} />
-        <Mini label="In 1 year" v={<SgiChip v={s.sgi_next12} />} />
+        <Mini label="Gap score now" v={g.sgi == null ? "–" : <SgiChip v={g.sgi} />} />
+        <Mini label="In 1 year" v={g.sgi2 == null ? "–" : <SgiChip v={g.sgi2} />} />
         <Mini label="Young people jobless" v={`${s.youth_ur}%`} />
-        <Mini label="Job growth" v={fmt.pct(s.growth)} />
+        <Mini label="Job growth" v={g.growth == null ? "–" : fmt.pct(g.growth)} />
       </div>
+      {isFiltered && short.length === 0 && <div className="text-[13.5px] text-ink2">No shortages here for {filterLabel}.</div>}
       {short.length > 0 && (
         <div>
-          <div className="text-[14px] font-semibold mb-1">Skills most needed here</div>
+          <div className="text-[14px] font-semibold mb-1">{skill ? `${skill} here` : cluster ? `${data.clusters[cluster]} skills most needed here` : "Skills most needed here"}</div>
           <BarList rows={short} colorFn={(r) => sgiColor(r.sgi)} onClick={data.can("simulator") ? (r) => go("simulator", { state: st, skill: r.label }) : undefined} />
           {data.can("simulator") && <div className="text-[12px] text-muted mt-1">Click a skill to try a training plan</div>}
         </div>
       )}
-      {s.top_surpluses.length > 0 && (
+      {surpluses.length > 0 && (
         <Collapse title="Skills with extra workers">
-          <div className="flex flex-wrap gap-1.5">{s.top_surpluses.map((r) => <span key={r.skill} className="text-[12.5px] rounded-full border border-line px-2 py-0.5 text-ink2">{r.skill} <span className="num text-surplus">{fmt.sgi(r.sgi)}</span></span>)}</div>
+          <div className="flex flex-wrap gap-1.5">{surpluses.map((r) => <span key={r.skill} className="text-[12.5px] rounded-full border border-line px-2 py-0.5 text-ink2">{r.skill} <span className="num text-surplus">{fmt.sgi(r.sgi)}</span></span>)}</div>
         </Collapse>
       )}
       <div className="grid grid-cols-2 gap-2 pt-1">

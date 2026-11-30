@@ -20,22 +20,27 @@ export default function SkillGap() {
   const [pick, setPick] = useState(null);
 
   const rows = useMemo(() => {
-    const src = data.gap.filter((r) => r.cluster !== "CS" && (!cluster || r.cluster === cluster) && (!skill || r.skill === skill) && (lowConf || r.conf > 0 || !state));
-    if (state) return src.filter((r) => r.state === state).map((r) => ({ ...r, label: r.skill }));
-    if (skill) return src.map((r) => ({ ...r, label: r.state }));
+    const src = data.gap.filter((r) => r.cluster !== "CS" && (!cluster || r.cluster === cluster) && (!skill || r.skill === skill));
+    // shortage a year from now, on the same basis as the "In 1 yr" gap score (supply grows 3% a year)
+    const one = (r, label) => ({ ...r, label, shortage2: r.openings2 - r.available * 1.03 });
+    // "Include less certain results" off: hide rows with too few job posts to trust
+    const sure = (r) => lowConf || r.conf > 0;
+    if (state) return src.filter((r) => r.state === state).map((r) => one(r, r.skill)).filter(sure);
+    if (skill) return src.map((r) => one(r, r.state)).filter(sure);
     const agg = {};
     src.forEach((r) => {
       const o = (agg[r.skill] ||= { label: r.skill, skill: r.skill, cluster: r.cluster, openings: 0, available: 0, availJS: 0, availTr: 0, postings: 0, openings2: 0, avail2: 0 });
       o.openings += r.openings; o.available += r.available; o.availJS += r.availJS; o.availTr += r.availTr; o.postings += r.postings; o.openings2 += r.openings2; o.avail2 += r.available * 1.03;
     });
-    return Object.values(agg).map((o) => ({ ...o, shortage: o.openings - o.available, sgi: (100 * (o.openings - o.available)) / (o.openings + o.available || 1),
-      sgi2: (100 * (o.openings2 - o.avail2)) / (o.openings2 + o.avail2 || 1), conf: o.postings > 100 ? 2 : o.postings > 25 ? 1 : 0, growth: o.openings ? o.openings2 / o.openings - 1 : 0 }));
+    return Object.values(agg).map((o) => ({ ...o, shortage: o.openings - o.available, shortage2: o.openings2 - o.avail2, sgi: (100 * (o.openings - o.available)) / (o.openings + o.available || 1),
+      sgi2: (100 * (o.openings2 - o.avail2)) / (o.openings2 + o.avail2 || 1), conf: o.postings > 100 ? 2 : o.postings > 25 ? 1 : 0, growth: o.openings ? o.openings2 / o.openings - 1 : 0 })).filter(sure);
   }, [data.gap, state, cluster, skill, lowConf]);
 
   const sorted = useMemo(() => [...rows].sort((a, b) => sort[1] * ((a[sort[0]] ?? 0) - (b[sort[0]] ?? 0))), [rows, sort]);
   const key = horizon === "now" ? "sgi" : "sgi2";
-  const top = [...rows].sort((a, b) => b.shortage - a.shortage).slice(0, 10);
-  const bottom = [...rows].sort((a, b) => a.shortage - b.shortage).filter((r) => r.shortage < 0).slice(0, 5);
+  const sk = horizon === "now" ? "shortage" : "shortage2";   // the lists rank and size bars by the chosen time
+  const top = [...rows].sort((a, b) => b[sk] - a[sk]).filter((r) => r[sk] > 0).slice(0, 10);
+  const bottom = [...rows].sort((a, b) => a[sk] - b[sk]).filter((r) => r[sk] < 0).slice(0, 5);
   const picked = pick && rows.find((r) => r.label === pick);
 
   // heatmap: states x sectors
@@ -65,19 +70,20 @@ export default function SkillGap() {
     <div className="p-4 space-y-4">
       <div className="panel px-4 py-3 flex flex-wrap items-center gap-3">
         <StateSelect value={state} onChange={(v) => { setState(v); setPick(null); if (v) setSkill(null); }} />
-        <ClusterSelect value={cluster} onChange={(v) => { setCluster(v); setPick(null); }} />
-        <SkillSelect value={skill} onChange={(v) => { setSkill(v); setPick(null); if (v) setState(null); }} allLabel="Any skill" />
+        <ClusterSelect value={cluster} onChange={(v) => { setCluster(v); setPick(null); if (v && skill && data.skillBy[skill]?.cluster !== v) setSkill(null); }} />
+        <SkillSelect value={skill} onChange={(v) => { setSkill(v); setPick(null); if (v) { setState(null); if (cluster && data.skillBy[v]?.cluster !== cluster) setCluster(null); } }} allLabel="Any skill" />
         <div className="ml-auto"><Seg label="Time" options={[["now", "Now"], ["next", "In 1 year"]]} value={horizon} onChange={setHorizon} /></div>
       </div>
 
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-4 items-start">
         <Panel title={listLabel} eyebrow={scope.charAt(0).toUpperCase() + scope.slice(1)}
-          info={<>Each bar is the number of jobs a year that can't be filled with locally trained people. Click one to see what it means.</>}>
-          <BarList rows={top.map((r) => ({ label: r.label, value: Math.max(r.shortage, 0), sgi: r[key] }))} colorFn={(x) => sgiColor(x.sgi)}
+          info={<>Each bar is the number of jobs a year that can't be filled with locally trained people{horizon === "now" ? "" : ", a year from now"}. Click one to see what it means.</>}>
+          {top.length === 0 && <div className="text-[13.5px] text-muted py-2">No shortages for this choice{lowConf ? "" : " (try “Include less certain results”)"}.</div>}
+          <BarList rows={top.map((r) => ({ label: r.label, value: Math.max(r[sk], 0), sgi: r[key] }))} colorFn={(x) => sgiColor(x.sgi)}
             onClick={choose} selected={pick} />
           {bottom.length > 0 && <>
             <div className="text-[13.5px] text-ink2 mt-4 mb-1.5 font-semibold">More workers than jobs</div>
-            <BarList rows={bottom.map((r) => ({ label: r.label, value: -r.shortage, sgi: r[key] }))} colorFn={(x) => sgiColor(x.sgi)} onClick={choose} selected={pick} />
+            <BarList rows={bottom.map((r) => ({ label: r.label, value: -r[sk], sgi: r[key] }))} colorFn={(x) => sgiColor(x.sgi)} onClick={choose} selected={pick} />
           </>}
           <div className="mt-4"><DivergingLegend title={null} /></div>
         </Panel>
@@ -94,11 +100,11 @@ export default function SkillGap() {
                   <div />
                   {CLUSTER_ORDER.map((c) => <div key={c} className="text-[12px] text-muted text-center pb-1 leading-tight truncate" title={data.clusters[c]}>{SHORT[c]}</div>)}
                   {heat.states.map((s) => [
-                    <button key={s} onClick={() => { setState(s); setPick(null); }} className="text-[12.5px] text-ink2 text-left truncate pr-2 hover:text-cyan">{s}</button>,
+                    <button key={s} onClick={() => { setState(s); setSkill(null); setPick(null); }} className="text-[12.5px] text-ink2 text-left truncate pr-2 hover:text-cyan">{s}</button>,
                     ...CLUSTER_ORDER.map((c) => {
                       const o = heat.m[s]?.[c]; const v = cellV(o);
                       return <button key={s + c} onMouseEnter={() => setHover({ s, c, o, v })} onMouseLeave={() => setHover(null)} onFocus={() => setHover({ s, c, o, v })}
-                        onClick={() => { setState(s); setCluster(c); setPick(null); }} aria-label={`${s}, ${data.clusters[c]}: ${o && o.n >= 15 ? gapWord(v) : "not enough data"}`}
+                        onClick={() => { setState(s); setCluster(c); setSkill(null); setPick(null); }} aria-label={`${s}, ${data.clusters[c]}: ${o && o.n >= 15 ? gapWord(v) : "not enough data"}`}
                         className="h-[19px] rounded-[3px] hover:ring-2 hover:ring-accent" style={{ background: o && o.n >= 15 ? sgiColor(v) : C.none }} />;
                     }),
                   ])}
